@@ -17,6 +17,14 @@ on:
         description: '即使没有新提交也强制构建 IPA'
         type: boolean
         default: true
+      strip_plugins:
+        description: '移除 PlugIns (mtskWidgets.appex)，免费账号侧载更省事'
+        type: boolean
+        default: false
+      disable_build_cache:
+        description: '禁用 Xcode 编译缓存 (CAS)，执行冷构建'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -102,65 +110,122 @@ jobs:
     needs: sync
     if: needs.sync.outputs.should_build == 'true'
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 60
+    env:
+      SCHEME: mtsk-SelfSigned
+      CONFIGURATION: SelfSigned
+      STRIP_PLUGINS: ${{ inputs.strip_plugins && 'true' || 'false' }}
+      USE_BUILD_CACHE: ${{ inputs.disable_build_cache && 'false' || 'true' }}
     steps:
       - name: Checkout my-ios16-fix
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.sync.outputs.build_sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Select Xcode and show build info
+      - name: Configure build paths and version
         run: |
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          echo "SPM_DIR=$RUNNER_TEMP/SourcePackages" >> "$GITHUB_ENV"
+          echo "DERIVED_DATA_DIR=$RUNNER_TEMP/DerivedData" >> "$GITHUB_ENV"
+          echo "CAS_CACHE_DIR=$RUNNER_TEMP/CompilationCache.noindex" >> "$GITHUB_ENV"
+          echo "ARCHIVE_PATH=$RUNNER_TEMP/mtsk-SelfSigned.xcarchive" >> "$GITHUB_ENV"
+          echo "IPA_DIR=$RUNNER_TEMP/ipa" >> "$GITHUB_ENV"
+          echo "DIAG_DIR=$RUNNER_TEMP/diagnostics" >> "$GITHUB_ENV"
+
+          BASE_BUILD_NUM=$(sed -n 's/^[[:space:]]*CURRENT_PROJECT_VERSION[[:space:]]*=[[:space:]]*//p' Config/Version.xcconfig | tr -d '\r' | tail -n 1 | xargs)
+          VER_COMMIT=$(git log -n 1 --format=%H -- Config/Version.xcconfig 2>/dev/null || true)
+          if [ -n "$BASE_BUILD_NUM" ] && [ -n "$VER_COMMIT" ]; then
+            COMMITS_SINCE=$(git rev-list --count "${VER_COMMIT}..HEAD" 2>/dev/null || echo "0")
+            if [ "${COMMITS_SINCE:-0}" -gt 0 ]; then
+              EFFECTIVE_BUILD_NUM="${BASE_BUILD_NUM}.${COMMITS_SINCE}"
+            else
+              EFFECTIVE_BUILD_NUM="$BASE_BUILD_NUM"
+            fi
+            echo "EFFECTIVE_BUILD_NUM=$EFFECTIVE_BUILD_NUM" >> "$GITHUB_ENV"
+            echo "Computed CURRENT_PROJECT_VERSION=$EFFECTIVE_BUILD_NUM"
+          fi
+
+      - name: Select Xcode and show build info
+        id: xcode
+        run: |
+          CURRENT_XCODE_MAJOR=$(xcodebuild -version | awk '/^Xcode / {split($2, v, "."); print v[1]}')
+          if [ "${CURRENT_XCODE_MAJOR:-0}" -lt 26 ]; then
+            XCODE26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$XCODE26" ]; then
+              sudo xcode-select -s "$XCODE26/Contents/Developer"
+            fi
+          fi
+          XCODE_VER=$(xcodebuild -version | awk '/^Xcode / {print $2}')
+          XCODE_BUILD=$(xcodebuild -version | awk '/^Build version / {print $3}')
+          XCODE_MAJOR="${XCODE_VER%%.*}"
+          echo "version=${XCODE_VER}-${XCODE_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "XCODE_MAJOR=${XCODE_MAJOR:-0}" >> "$GITHUB_ENV"
+          if [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+            echo "cas_supported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cas_supported=false" >> "$GITHUB_OUTPUT"
+          fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           git log --oneline -5
 
-      - name: Cache Swift packages
+      - name: Cache Swift Package Manager dependencies
         uses: actions/cache@v4
         with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/Developer/Xcode/DerivedData/mtsk-*/SourcePackages
-          key: spm-${{ runner.os }}-${{ hashFiles('mtsk.xcodeproj/project.pbxproj', 'mtsk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          path: ${{ env.SPM_DIR }}
+          key: spm-${{ runner.os }}-${{ hashFiles('mtsk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'Vendor/**/Package.swift') }}
           restore-keys: |
             spm-${{ runner.os }}-
 
-      - name: Resolve package name
-        id: identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          stamp="$(TZ=Asia/Shanghai date +%Y%m%d%H%M)"
-          short_sha="$(git rev-parse --short HEAD)"
-          stem="mtsk-SelfSigned-ios16-${stamp}-${short_sha}"
-          echo "stem=${stem}" >> "$GITHUB_OUTPUT"
-          echo "Package: ${stem}.ipa"
+      - name: Cache Xcode compilation cache (CAS)
+        if: ${{ env.USE_BUILD_CACHE == 'true' && steps.xcode.outputs.cas_supported == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CAS_CACHE_DIR }}
+          key: xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ env.SCHEME }}-${{ env.CONFIGURATION }}-${{ needs.sync.outputs.build_sha || github.sha }}
+          restore-keys: |
+            xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ env.SCHEME }}-${{ env.CONFIGURATION }}-
+            xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-
 
       - name: Resolve Swift packages
         shell: bash
         run: |
-          mkdir -p build/diagnostics
+          mkdir -p "$DIAG_DIR"
           xcodebuild -resolvePackageDependencies \
             -project mtsk.xcodeproj \
-            -scheme mtsk-SelfSigned 2>&1 | tee build/diagnostics/packages.log
+            -scheme "$SCHEME" \
+            -clonedSourcePackagesDirPath "$SPM_DIR" 2>&1 | tee "$DIAG_DIR/packages.log"
 
       - name: Archive unsigned SelfSigned app
         shell: bash
         run: |
           set -o pipefail
-          if xcodebuild archive \
+          set -- \
             -project mtsk.xcodeproj \
-            -scheme mtsk-SelfSigned \
-            -configuration SelfSigned \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
             -destination 'generic/platform=iOS' \
-            -archivePath build/mtsk-SelfSigned.xcarchive \
-            -resultBundlePath build/diagnostics/archive.xcresult \
+            -derivedDataPath "$DERIVED_DATA_DIR" \
+            -archivePath "$ARCHIVE_PATH" \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            -resultBundlePath "$DIAG_DIR/archive.xcresult" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee build/diagnostics/archive.log; then
+            DEVELOPMENT_TEAM="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            INDEX_ENABLE_DATA_STORE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf
+          if [ "${USE_BUILD_CACHE:-false}" = "true" ] && [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+            set -- "$@" \
+              "COMPILATION_CACHE_ENABLE_CACHING=YES" \
+              "COMPILATION_CACHE_CAS_PATH=$CAS_CACHE_DIR"
+          fi
+          if [ -n "${EFFECTIVE_BUILD_NUM:-}" ]; then
+            set -- "$@" "CURRENT_PROJECT_VERSION=$EFFECTIVE_BUILD_NUM"
+          fi
+          if xcodebuild archive "$@" 2>&1 | tee "$DIAG_DIR/archive.log"; then
             exit 0
           else
             status=$?
@@ -168,29 +233,76 @@ jobs:
 
           printf '::group::Archive failure diagnostics\n'
           grep -inE 'error:|fatal error|undefined symbols|command .* failed|build commands failed|archive failed' \
-            build/diagnostics/archive.log | cut -c1-500 | tail -n 80 || true
+            "$DIAG_DIR/archive.log" | cut -c1-500 | tail -n 80 || true
           printf '::endgroup::\n'
           exit "$status"
 
+      - name: Verify SelfSigned Pro build policy
+        run: |
+          if [ -f tools/premium_build_guard.py ]; then
+            python3 tools/premium_build_guard.py archive "$ARCHIVE_PATH" --channel self-signed
+          fi
+
       - name: Package IPA
-        working-directory: build
-        env:
-          IPA_NAME: ${{ steps.identity.outputs.stem }}.ipa
+        id: package
+        shell: bash
         run: |
           set -euo pipefail
-          rm -rf Payload "$IPA_NAME"
-          mkdir -p Payload
-          ditto mtsk-SelfSigned.xcarchive/Products/Applications/mtsk.app Payload/mtsk.app
-          rm -rf Payload/mtsk.app/_CodeSignature
-          zip -qry "$IPA_NAME" Payload
-          unzip -tq "$IPA_NAME"
-          ls -lh "$IPA_NAME"
+          APP_PATH="$ARCHIVE_PATH/Products/Applications/mtsk.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "error: mtsk.app not found at $APP_PATH" >&2
+            exit 1
+          fi
+
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          BUILD_NUM=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist")
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          SUFFIX=""
+
+          rm -rf "$IPA_DIR"
+          mkdir -p "$IPA_DIR/Payload"
+          ditto "$APP_PATH" "$IPA_DIR/Payload/mtsk.app"
+          rm -rf "$IPA_DIR/Payload/mtsk.app/_CodeSignature"
+
+          if [ "$STRIP_PLUGINS" = "true" ]; then
+            rm -rf "$IPA_DIR/Payload/mtsk.app/PlugIns"
+            SUFFIX="-no-widgets"
+          fi
+
+          IPA_NAME="mtsk-SelfSigned-ios16-v${VERSION}(${BUILD_NUM})-${SHORT_SHA}${SUFFIX}.ipa"
+          IPA_PATH="$IPA_DIR/$IPA_NAME"
+
+          (cd "$IPA_DIR" && zip -qry "$IPA_PATH" Payload && unzip -tq "$IPA_PATH")
+
+          SHA256=$(shasum -a 256 "$IPA_PATH" | awk '{print $1}')
+          SIZE=$(du -h "$IPA_PATH" | awk '{print $1}')
+
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### iOS IPA 构建摘要"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| Scheme / Config | \`$SCHEME\` / \`$CONFIGURATION\` |"
+            echo "| 版本 | \`$VERSION ($BUILD_NUM)\` |"
+            echo "| 文件 | \`$IPA_NAME\` |"
+            echo "| 大小 | \`$SIZE\` |"
+            echo "| 移除小组件 | \`$STRIP_PLUGINS\` |"
+            echo "| SHA-256 | \`$SHA256\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.identity.outputs.stem }}
-          path: build/${{ steps.identity.outputs.stem }}.ipa
+          name: ${{ steps.package.outputs.ipa_name }}
+          path: ${{ steps.package.outputs.ipa_path }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
@@ -198,13 +310,18 @@ jobs:
       - name: Publish rolling Release (latest-selfsigned)
         env:
           GH_TOKEN: ${{ github.token }}
-          IPA_PATH: build/${{ steps.identity.outputs.stem }}.ipa
+          IPA_PATH: ${{ steps.package.outputs.ipa_path }}
+          IPA_NAME: ${{ steps.package.outputs.ipa_name }}
+          VERSION: ${{ steps.package.outputs.version }}
+          BUILD_NUM: ${{ steps.package.outputs.build_num }}
+          SIZE: ${{ steps.package.outputs.size }}
+          SHA256: ${{ steps.package.outputs.sha256 }}
           COMMIT_SHA: ${{ needs.sync.outputs.build_sha || github.sha }}
         run: |
           set -euo pipefail
           TAG="latest-selfsigned"
-          TITLE="最新自签完整版 (iOS 16.1 适配)"
-          NOTES="自动构建自 \`my-ios16-fix\` 分支（提交 \`${COMMIT_SHA}\`），已包含 iOS 16.1 书架导航修复与 \`SELF_SIGNED_FULL_ACCESS\` (Pro)。"
+          TITLE="最新自签完整版 v${VERSION}(${BUILD_NUM}) · iOS 16.1 适配"
+          NOTES=$(printf '自动构建自 `my-ios16-fix` 分支（提交 `%s`），已包含 iOS 16.1 书架导航修复与 `SELF_SIGNED_FULL_ACCESS` (Pro)。\n\n- 文件：`%s`\n- 大小：`%s`\n- SHA-256：`%s`\n' "$COMMIT_SHA" "$IPA_NAME" "$SIZE" "$SHA256")
           if gh release view "$TAG" >/dev/null 2>&1; then
             OLD_ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
             if [[ -n "$OLD_ASSETS" ]]; then
@@ -223,5 +340,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-diagnostics
-          path: build/diagnostics/
+          path: ${{ env.DIAG_DIR }}/
           retention-days: 14
