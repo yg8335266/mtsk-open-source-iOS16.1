@@ -39,8 +39,12 @@ struct AppTitleSafeRange: ViewModifier {
             .background {
                 GeometryReader { proxy in
                     Color.clear
-                        .onAppear { availableWidth = proxy.size.width }
-                        .onChangeCompat(of: proxy.size.width) { availableWidth = $0 }
+                        .onAppear {
+                            if abs(availableWidth - proxy.size.width) > 0.5 { availableWidth = proxy.size.width }
+                        }
+                        .onChangeCompat(of: proxy.size.width) { next in
+                            if abs(availableWidth - next) > 0.5 { availableWidth = next }
+                        }
                 }
             }
     }

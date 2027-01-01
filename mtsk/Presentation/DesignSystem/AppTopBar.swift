@@ -82,9 +82,15 @@ struct AppBarSlots<Leading: View, Center: View, Trailing: View>: View {
                 .padding(.leading, centerInsets.leading)
                 .padding(.trailing, centerInsets.trailing)
         }
-        .onPreferenceChange(BarWidthKey.self) { barWidth = $0 }
-        .onPreferenceChange(LeadingWidthKey.self) { leadingWidth = $0 }
-        .onPreferenceChange(TrailingWidthKey.self) { trailingWidth = $0 }
+        .onPreferenceChange(BarWidthKey.self) { next in
+            if abs(barWidth - next) > 0.5 || (next == 0 && barWidth != 0) { barWidth = next }
+        }
+        .onPreferenceChange(LeadingWidthKey.self) { next in
+            if abs(leadingWidth - next) > 0.5 || (next == 0 && leadingWidth != 0) { leadingWidth = next }
+        }
+        .onPreferenceChange(TrailingWidthKey.self) { next in
+            if abs(trailingWidth - next) > 0.5 || (next == 0 && trailingWidth != 0) { trailingWidth = next }
+        }
     }
 }
 

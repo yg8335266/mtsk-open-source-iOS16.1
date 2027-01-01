@@ -66,13 +66,22 @@ struct CloudBackupPage: View {
             webDAVAccessTask?.cancel()
             webDAVAccessTask = nil
         }
-        .compatibleNavigationDestination(item: $webDAVRouteID) { _ in
+        .modifier(WebDAVSheetOrPush(item: $webDAVRouteID) {
             WebDAVBackupDetailView(
                 viewModel: viewModel,
                 credentialState: $webDAVCredentialState,
                 isActive: $isChildPageActive
             )
-        }
+            .toolbar {
+                if RootNavigationMechanism.usesPathDrivenStack {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(String(localized: "关闭")) {
+                            webDAVRouteID = nil
+                        }
+                    }
+                }
+            }
+        })
         .premiumPaywallSheet(feature: $paywallFeature) { unlocked in
             if unlocked == .webDAVAutoSync {
                 webDAVRouteID = UUID()
@@ -419,5 +428,30 @@ private struct ICloudBackupHubRow: View {
             premiumGate: premiumGate,
             showsDisclosureIndicator: false
         )
+    }
+}
+
+private struct WebDAVSheetOrPush<Destination: View>: ViewModifier {
+    @EnvironmentObject private var container: DependencyContainer
+    @Binding var item: UUID?
+    @ViewBuilder let destination: () -> Destination
+
+    func body(content: Content) -> some View {
+        if RootNavigationMechanism.usesPathDrivenStack {
+            content.sheet(isPresented: Binding(
+                get: { item != nil },
+                set: { if !$0 { item = nil } }
+            )) {
+                CompatibleNavigationRoot {
+                    destination()
+                }
+                .appContainerEnvironment(container)
+                .environmentObject(container.sourceAuthCoordinator)
+            }
+        } else {
+            content.compatibleNavigationDestination(item: $item) { _ in
+                destination()
+            }
+        }
     }
 }
