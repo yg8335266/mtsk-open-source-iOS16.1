@@ -930,4 +930,209 @@ final class BookRankingEngineTests: XCTestCase {
             XCTAssertFalse(entry.reason.contains("与你常读的"))
         }
     }
+
+    func testExploreSlotPrioritizesNovelGenresOverFamiliarGenres() {
+        var profile = UserTasteProfile()
+        profile.genreWeights = ["玄幻": 10.0]
+        profile.standardGenreWeights = [StandardGenre.xuanhuan.rawValue: 10.0]
+        profile.genreRepresentativeTitles = [StandardGenre.xuanhuan.rawValue: "夜无疆"]
+        profile.representativeTitles = ["夜无疆"]
+
+        let personalized = (0..<6).map {
+            makeItem($0, category: "玄幻", sourceID: "p-\($0)", bookName: "个性玄幻 \($0)", author: "作者P\($0)")
+        }
+        let popular = (10..<14).map {
+            makeItem($0, category: "都市", sourceID: "h-\($0)", bookName: "热门都市 \($0)", author: "作者H\($0)")
+        }
+        // 探索通道里混入高口味分的熟悉玄幻书与真实新题材科幻书，探索位必须优先选出科幻书。
+        let exploreFamiliar = makeItem(20, category: "玄幻", sourceID: "ef-1", bookName: "伪探索玄幻", author: "作者EF")
+        let exploreNovel1 = makeItem(21, category: "科幻", sourceID: "en-1", bookName: "真探索科幻甲", author: "作者EN1")
+        let exploreNovel2 = makeItem(22, category: "历史", sourceID: "en-2", bookName: "真探索历史乙", author: "作者EN2")
+
+        var lanes: [String: RecommendationLane] = [:]
+        personalized.forEach { lanes[$0.id] = .personalized }
+        popular.forEach { lanes[$0.id] = .popular }
+        lanes[exploreFamiliar.id] = .explore
+        lanes[exploreNovel1.id] = .explore
+        lanes[exploreNovel2.id] = .explore
+
+        let ranked = BookRankingEngine.rank(
+            candidates: personalized + popular + [exploreFamiliar, exploreNovel1, exploreNovel2],
+            profile: profile,
+            excludedTitles: [],
+            dismissedIDs: [],
+            limit: 10,
+            lanes: lanes
+        )
+        let explorePicked = ranked.filter { lanes[$0.item.id] == .explore }
+        XCTAssertEqual(explorePicked.count, 2)
+        XCTAssertFalse(explorePicked.contains { $0.item.bookName == "伪探索玄幻" }, "探索位不得被熟悉题材高分书抢占")
+        XCTAssertEqual(Set(explorePicked.map(\.item.bookName)), ["真探索科幻甲", "真探索历史乙"])
+    }
+
+    func testGenreSpecificRepresentativeTitlesAndStandardGenreScoring() {
+        var deterministicWeights = BookRankingWeights.default
+        deterministicWeights.jitterPersonalized = 0
+        deterministicWeights.jitterPlain = 0
+
+        var profile = UserTasteProfile()
+        profile.genreWeights = ["仙侠": 8.0, "悬疑": 6.0, "科幻": 4.0]
+        profile.standardGenreWeights = [
+            StandardGenre.xianxia.rawValue: 10.0,
+            StandardGenre.mystery.rawValue: 7.0,
+            StandardGenre.scifi.rawValue: 4.0
+        ]
+        profile.genreRepresentativeTitles = [
+            StandardGenre.xianxia.rawValue: "凡人修仙传",
+            StandardGenre.mystery.rawValue: "神秘复苏"
+        ]
+        profile.representativeTitles = ["凡人修仙传"]
+
+        let xianxiaBook = makeItem(0, category: "仙侠", sourceID: "s-1", bookName: "大道争锋", author: "甲")
+        let wuxiaBook = makeItem(1, category: "武侠", sourceID: "s-2", bookName: "江湖刀客", author: "乙")
+        let suspenseBook = makeItem(2, category: "悬疑推理", sourceID: "s-3", bookName: "诡案实录", author: "丙")
+        let scifiBook = makeItem(3, category: "科幻", sourceID: "s-4", bookName: "星际边疆", author: "丁")
+
+        let ranked = BookRankingEngine.rank(
+            candidates: [xianxiaBook, wuxiaBook, suspenseBook, scifiBook],
+            profile: profile,
+            excludedTitles: [],
+            dismissedIDs: [],
+            seed: 0,
+            limit: 10,
+            weights: deterministicWeights
+        )
+        let byName = Dictionary(uniqueKeysWithValues: ranked.map { ($0.item.bookName, $0) })
+
+        XCTAssertTrue(byName["大道争锋"]?.reason.contains("《凡人修仙传》") == true)
+        XCTAssertTrue(byName["诡案实录"]?.reason.contains("《神秘复苏》") == true, "悬疑书应引用悬疑代表书，而非榜首仙侠书")
+        XCTAssertFalse(byName["诡案实录"]?.reason.contains("《凡人修仙传》") == true)
+        XCTAssertFalse(byName["星际边疆"]?.reason.contains("《凡人修仙传》") == true, "无对应代表书的题材不得强套无关代表书")
+        XCTAssertTrue(byName["星际边疆"]?.reason.contains("贴合你的口味") == true)
+        // 21 类精细打分：只爱仙侠的画像给仙侠加分，不给武侠误加分。
+        XCTAssertGreaterThan(
+            byName["大道争锋"]?.scoreBreakdown?.taste ?? 0,
+            (byName["江湖刀客"]?.scoreBreakdown?.taste ?? 0) + 2.0
+        )
+    }
+
+    /// 「多换口味（50% 探索）」即使个性化与热门候选高分压顶（超过 120 本），
+    /// 60 本结果仍须稳定产出 30 本（50%）「换个口味」且首屏均匀分布，不再被误截断压到 ~20 本。
+    func testAdventurousPresetDeliversFiftyPercentExploreEvenUnderHighScorePersonalizedFlood() {
+        var profile = UserTasteProfile()
+        profile.genreWeights = ["玄幻": 10.0, "都市": 8.0]
+        profile.standardGenreWeights = [StandardGenre.xuanhuan.rawValue: 10.0, StandardGenre.urban.rawValue: 8.0]
+        profile.genreRepresentativeTitles = [StandardGenre.xuanhuan.rawValue: "夜无疆", StandardGenre.urban.rawValue: "大奉"]
+        profile.representativeTitles = ["夜无疆"]
+
+        let personalized = (0..<90).map {
+            makeItem($0, category: $0 % 2 == 0 ? "玄幻" : "都市", sourceID: "p-\($0)", bookName: "高分个性 \($0)", author: "作者P\($0)")
+        }
+        let popular = (100..<160).map {
+            makeItem($0, category: $0 % 2 == 0 ? "玄幻" : "仙侠", sourceID: "h-\($0)", bookName: "高分热门 \($0)", author: "作者H\($0)")
+        }
+        let exploreGenres = ["科幻", "历史", "军事", "悬疑"]
+        let explore = (200..<250).map {
+            makeItem($0, category: exploreGenres[$0 % exploreGenres.count], sourceID: "e-\($0)", bookName: "低分探索 \($0)", author: "作者E\($0)")
+        }
+
+        var lanes: [String: RecommendationLane] = [:]
+        personalized.forEach { lanes[$0.id] = .personalized }
+        popular.forEach { lanes[$0.id] = .popular }
+        explore.forEach { lanes[$0.id] = .explore }
+
+        let ranked = BookRankingEngine.rank(
+            candidates: personalized + popular + explore,
+            profile: profile,
+            excludedTitles: [],
+            dismissedIDs: [],
+            limit: 60,
+            lanes: lanes,
+            quota: RecommendationExplorationPreset.adventurous.quota
+        )
+        XCTAssertEqual(ranked.count, 60)
+        let totalExplore = ranked.filter { $0.reason.hasPrefix("换个口味") }.count
+        XCTAssertEqual(totalExplore, 30, "多换口味 50% 应准确输出 30/60 本探索书，实际 \(totalExplore)")
+        let headExplore = ranked.prefix(12).filter { $0.reason.hasPrefix("换个口味") }.count
+        XCTAssertGreaterThanOrEqual(headExplore, 5, "按比例交错后前 12 本应接近 50% 探索，避免扎堆底部")
+    }
+
+    /// 「换一批」会话已见轻度降权：上一批展示过的书排到新面孔之后，但仍保留在候选池中。
+    func testSessionSeenKeysDemotePreviouslyShownBooksWithoutDropping() {
+        var deterministicWeights = BookRankingWeights.default
+        deterministicWeights.jitterPersonalized = 0
+        deterministicWeights.jitterPlain = 0
+
+        let seenBook = makeItem(0, category: "玄幻", sourceID: "s-1", bookName: "上批旧书", author: "甲")
+        let freshBook = makeItem(1, category: "玄幻", sourceID: "s-2", bookName: "本批新书", author: "乙")
+        let seenKeys: Set<String> = [BookRankingEngine.feedbackKey(for: seenBook)]
+
+        let ranked = BookRankingEngine.rank(
+            candidates: [seenBook, freshBook],
+            profile: nil,
+            excludedTitles: [],
+            dismissedIDs: [],
+            seed: 0,
+            limit: 10,
+            weights: deterministicWeights,
+            sessionSeenKeys: seenKeys
+        )
+        XCTAssertEqual(ranked.map(\.item.bookName), ["本批新书", "上批旧书"])
+    }
+
+    /// 「多换口味」规划 2 条不同探索题材词，听书/漫画定向补召回产出对应关键词。
+    func testKeywordPlannerSupportsAdventurousTwoExploreRoutesAndMediaChannelRefill() {
+        var profile = UserTasteProfile()
+        profile.genreWeights = ["玄幻": 10.0]
+        profile.authorWeights = ["爱潜水的乌贼": 8.0]
+
+        let adventurous = RecommendationKeywordPlanner.planRoutes(
+            profile: profile,
+            historyKeywords: [],
+            historyCount: 15,
+            rotation: 0,
+            explorationPreset: .adventurous
+        )
+        let exploreRoutes = adventurous.filter { $0.lane == .explore }
+        XCTAssertEqual(exploreRoutes.count, 2, "多换口味应规划 2 条独立探索题材")
+        XCTAssertEqual(Set(exploreRoutes.map(\.keyword)).count, 2)
+        XCTAssertFalse(exploreRoutes.contains { $0.keyword == "玄幻" })
+
+        let femaleRoutes = RecommendationKeywordPlanner.planRoutes(
+            profile: profile,
+            historyKeywords: [],
+            historyCount: 15,
+            rotation: 0,
+            channelFilter: .female
+        )
+        XCTAssertFalse(femaleRoutes.isEmpty)
+        XCTAssertTrue(femaleRoutes.contains { ["古言", "言情", "现代言情", "甜宠", "快穿", "幻想言情"].contains($0.keyword) })
+    }
+
+    /// 探索理由展示细粒度 21 大类（如轻小说同人），且跨源去重保留更高优先级通道归属。
+    func testExploreReasonUsesFineGrainedStandardGenreAndDedupePreservesHigherPriorityLane() {
+        var profile = UserTasteProfile()
+        profile.genreWeights = ["玄幻": 10.0]
+        profile.standardGenreWeights = [StandardGenre.xuanhuan.rawValue: 10.0]
+
+        // 同书双源：胜出源（元数据齐全）来自 .popular，另一源（缺简介）来自 .explore；
+        // 去重后胜出源必须继承 .explore 通道，且轻小说探索理由展示「换个口味 · 轻小说同人」而非旧桶「玄幻」。
+        let richPopular = makeItem(0, category: "轻小说", sourceID: "src-rich", bookName: "异界日常", author: "作者甲", desc: "完整简介")
+        let bareExplore = makeItem(1, category: "轻小说", sourceID: "src-bare", bookName: "异界日常", author: "作者甲", desc: nil)
+        let lanes: [String: RecommendationLane] = [
+            richPopular.id: .popular,
+            bareExplore.id: .explore
+        ]
+        let ranked = BookRankingEngine.rank(
+            candidates: [richPopular, bareExplore],
+            profile: profile,
+            excludedTitles: [],
+            dismissedIDs: [],
+            limit: 10,
+            lanes: lanes
+        )
+        XCTAssertEqual(ranked.count, 1)
+        XCTAssertEqual(ranked[0].item.sourceID, "src-rich")
+        XCTAssertEqual(ranked[0].reason, "换个口味 · 轻小说同人")
+    }
 }

@@ -79,6 +79,9 @@ struct RecommendedBooksPage: View {
                 }
                 .frame(width: width, height: max(1, proxy.size.height))
                 .hideTopScrollEdgeWhenImmersive(topContentInset > 0)
+                .scrollViewRefreshable {
+                    await viewModel.refreshAndWait()
+                }
 
                 if let toastMessage {
                     VStack {
@@ -400,7 +403,8 @@ struct RecommendedBooksPage: View {
                     onDismiss: handleDismiss,
                     onSearchAuthor: onSearchAuthor,
                     onInspectReason: { inspectedReasonBook = $0 },
-                    onRecordExposure: { viewModel.recordExposure($0) }
+                    onRecordExposure: { viewModel.recordExposure($0) },
+                    onRequestMetadataEnrichment: { viewModel.enrichMetadataIfNeeded(for: $0) }
                 )
                 .reservesHomeSwipe()
 
@@ -454,7 +458,14 @@ struct RecommendedBooksPage: View {
                             }
                             .task(id: isPageVisible && scenePhase == .active ? entry.id : "") {
                                 guard isPageVisible, scenePhase == .active else { return }
-                                try? await Task.sleep(nanoseconds: 800_000_000)
+                                if entry.displayDesc == nil {
+                                    try? await Task.sleep(nanoseconds: 250_000_000)
+                                    guard !Task.isCancelled, isPageVisible, scenePhase == .active else { return }
+                                    viewModel.enrichMetadataIfNeeded(for: entry)
+                                    try? await Task.sleep(nanoseconds: 550_000_000)
+                                } else {
+                                    try? await Task.sleep(nanoseconds: 800_000_000)
+                                }
                                 guard !Task.isCancelled, isPageVisible, scenePhase == .active else { return }
                                 viewModel.recordExposure(entry)
                             }
@@ -513,6 +524,7 @@ struct RecommendedBooksPage: View {
         let onSearchAuthor: ((String) -> Void)?
         let onInspectReason: (RecommendedBook) -> Void
         let onRecordExposure: (RecommendedBook) -> Void
+        let onRequestMetadataEnrichment: (RecommendedBook) -> Void
 
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @Environment(\.scenePhase) private var scenePhase
@@ -604,7 +616,14 @@ struct RecommendedBooksPage: View {
                             : "") {
                             guard isPageVisible, scenePhase == .active, !items.isEmpty else { return }
                             let current = items[min(currentHeroIndex, items.count - 1)]
-                            try? await Task.sleep(nanoseconds: 800_000_000)
+                            if current.displayDesc == nil {
+                                try? await Task.sleep(nanoseconds: 250_000_000)
+                                guard !Task.isCancelled, isPageVisible, scenePhase == .active else { return }
+                                onRequestMetadataEnrichment(current)
+                                try? await Task.sleep(nanoseconds: 550_000_000)
+                            } else {
+                                try? await Task.sleep(nanoseconds: 800_000_000)
+                            }
                             guard !Task.isCancelled, isPageVisible, scenePhase == .active else { return }
                             onRecordExposure(current)
                         }
@@ -1126,10 +1145,10 @@ struct RecommendedBooksPage: View {
                                 .foregroundStyle(InkPaper.secondaryText.opacity(0.85))
                                 .lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            Text(String(localized: "暂无简介"))
+                        } else if let fallback = entry.compactRowFallbackLine {
+                            Text(fallback)
                                 .font(.caption)
-                                .foregroundStyle(InkPaper.secondaryText.opacity(0.5))
+                                .foregroundStyle(InkPaper.secondaryText.opacity(0.65))
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -1600,28 +1619,30 @@ private struct RecommendationTasteSheet: View {
     }
 }
 
-/// 推荐页 Hero 与列表行共用的轻量展示文本格式化（单一来源，避免卡片内重复清洗字符串）。
+/// 推荐页 Hero 与列表行共用的轻量展示文本格式化（复用全站 `nonEmptySingleLine`，单一来源避免重复清洗）。
 private extension RecommendedBook {
     var displayAuthor: String? {
-        let value = item.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return value.isEmpty ? nil : value
+        item.author?.nonEmptySingleLine
     }
 
     var displayDesc: String? {
-        guard let raw = item.desc else { return nil }
-        let collapsed = raw
-            .replacingOccurrences(of: "\u{3000}", with: " ")
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        return collapsed.isEmpty ? nil : collapsed
+        item.desc?.nonEmptySingleLine
     }
 
     var preferredCategoryLabel: String? {
-        let raw = item.category?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !raw.isEmpty { return raw }
-        let fallback = genre?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return fallback.isEmpty ? nil : fallback
+        item.category?.nonEmptySingleLine ?? genre?.nonEmptySingleLine
+    }
+
+    /// 列表接口暂未返回简介时的诚实兜底行（不虚构「暂无简介」）：
+    /// 优先展示最新章节，其次展示连载状态 / 字数；均缺失时返回 nil 干净留白。
+    var compactRowFallbackLine: String? {
+        if let chapter = item.lastChapterTitle?.nonEmptySingleLine {
+            return chapter.hasPrefix("最新") ? chapter : String(localized: "最新：\(chapter)")
+        }
+        var parts: [String] = []
+        if let status = item.status?.nonEmptySingleLine { parts.append(status) }
+        if let wordCount = item.wordCount?.nonEmptySingleLine { parts.append(wordCount) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var metaBaseParts: [String] {

@@ -611,6 +611,19 @@ enum ContentTaxonomy {
     static func matchLegacyGenres(category: String?, description: String? = nil) -> [(name: String, confidence: Double)] {
         legacyGenres(from: classify(category: category, description: description))
     }
+
+    /// 展开一组题材名（含每个 `StandardGenre` 对应的旧 11 桶名），供探索去重与发现入口匹配共用。
+    static func expandedGenreNames(_ names: some Sequence<String>) -> Set<String> {
+        var result = Set<String>()
+        for name in names {
+            guard let trimmed = trimmedNonEmptyString(name) else { continue }
+            result.insert(trimmed)
+            if let std = StandardGenre(rawValue: trimmed) {
+                result.insert(std.legacyBucket)
+            }
+        }
+        return result
+    }
 }
 
 /// 书源三维自动分类画像（静态 explore 入口标签 + 运行期产出直方图 + 源指纹）。
