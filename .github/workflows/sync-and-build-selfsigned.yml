@@ -307,32 +307,40 @@ jobs:
           compression-level: 0
           retention-days: 30
 
-      - name: Publish rolling Release (latest-selfsigned)
+      - name: Publish versioned Release (keep latest 5)
         env:
           GH_TOKEN: ${{ github.token }}
           IPA_PATH: ${{ steps.package.outputs.ipa_path }}
           IPA_NAME: ${{ steps.package.outputs.ipa_name }}
           VERSION: ${{ steps.package.outputs.version }}
           BUILD_NUM: ${{ steps.package.outputs.build_num }}
+          SHORT_SHA: ${{ steps.package.outputs.short_sha }}
           SIZE: ${{ steps.package.outputs.size }}
           SHA256: ${{ steps.package.outputs.sha256 }}
           COMMIT_SHA: ${{ needs.sync.outputs.build_sha || github.sha }}
         run: |
           set -euo pipefail
-          TAG="latest-selfsigned"
-          TITLE="最新自签完整版 v${VERSION}(${BUILD_NUM}) · iOS 16.1 适配"
-          NOTES=$(printf '自动构建自 `my-ios16-fix` 分支（提交 `%s`），已包含 iOS 16.1 书架导航修复与 `SELF_SIGNED_FULL_ACCESS` (Pro)。\n\n- 文件：`%s`\n- 大小：`%s`\n- SHA-256：`%s`\n' "$COMMIT_SHA" "$IPA_NAME" "$SIZE" "$SHA256")
+          SUFFIX=""
+          if [ "$STRIP_PLUGINS" = "true" ]; then
+            SUFFIX="-no-widgets"
+          fi
+          TAG="ios16-v${VERSION}-${BUILD_NUM}-${SHORT_SHA}${SUFFIX}"
+          TITLE="SelfSigned v${VERSION}(${BUILD_NUM})-${SHORT_SHA}${SUFFIX}"
+          NOTES=$(printf '自动构建自 `my-ios16-fix` 分支（提交 `%s`），已包含 iOS 16.1 书架导航修复与 `SELF_SIGNED_FULL_ACCESS` (Pro)。\n\n- 文件：`%s`\n- 大小：`%s`\n- 移除小组件：`%s`\n- SHA-256：`%s`\n' "$COMMIT_SHA" "$IPA_NAME" "$SIZE" "$STRIP_PLUGINS" "$SHA256")
           if gh release view "$TAG" >/dev/null 2>&1; then
-            OLD_ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
-            if [[ -n "$OLD_ASSETS" ]]; then
-              while IFS= read -r asset; do
-                gh release delete-asset "$TAG" "$asset" --yes || true
-              done <<< "$OLD_ASSETS"
-            fi
             gh release upload "$TAG" "$IPA_PATH" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --target my-ios16-fix --prerelease
           else
             gh release create "$TAG" "$IPA_PATH" --title "$TITLE" --notes "$NOTES" --target my-ios16-fix --prerelease
+          fi
+
+          OLD_TAGS="$(gh release list --limit 100 --json tagName,createdAt --jq '[.[] | select(.tagName | startswith("ios16-v"))] | sort_by(.createdAt) | reverse | .[5:][].tagName')"
+          if [ -n "$OLD_TAGS" ]; then
+            while IFS= read -r old_tag; do
+              [ -z "$old_tag" ] && continue
+              echo "Pruning old release: $old_tag"
+              gh release delete "$old_tag" --cleanup-tag --yes || true
+            done <<< "$OLD_TAGS"
           fi
 
       - name: Upload build diagnostics on failure
