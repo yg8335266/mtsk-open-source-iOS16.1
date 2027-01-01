@@ -36,6 +36,7 @@ enum AppRoute: Hashable, Codable, Sendable {
     /// 设置页内的二级页面（iOS 16.x path 驱动根栈上的值注册入口）。
     case meDestination(MeDestination)
     case meExtra(MeExtraRoute)
+    case localBookDetail(bookID: String)
 
     private enum CodingKeys: String, CodingKey {
         case kind
@@ -78,6 +79,7 @@ enum AppRoute: Hashable, Codable, Sendable {
         case readingStats
         case meRouteDestination
         case meExtra
+        case localBookDetail
     }
 
     init(from decoder: Decoder) throws {
@@ -157,6 +159,9 @@ enum AppRoute: Hashable, Codable, Sendable {
             self = .meDestination(try Self.decodeRaw(MeDestination.self, from: container, forKey: .meDestination, label: "设置页目的地"))
         case .meExtra:
             self = .meExtra(try Self.decodeRaw(MeExtraRoute.self, from: container, forKey: .extraRoute, label: "设置页二级页面"))
+        case .localBookDetail:
+            let bookID = try container.decode(String.self, forKey: .bookID)
+            self = .localBookDetail(bookID: bookID)
         }
     }
 
@@ -235,6 +240,9 @@ enum AppRoute: Hashable, Codable, Sendable {
             try container.encode(Kind.meRouteDestination, forKey: .kind); try container.encode(destination.rawValue, forKey: .meDestination)
         case .meExtra(let route):
             try container.encode(Kind.meExtra, forKey: .kind); try container.encode(route.rawValue, forKey: .extraRoute)
+        case .localBookDetail(let bookID):
+            try container.encode(Kind.localBookDetail, forKey: .kind)
+            try container.encode(bookID, forKey: .bookID)
         }
     }
 

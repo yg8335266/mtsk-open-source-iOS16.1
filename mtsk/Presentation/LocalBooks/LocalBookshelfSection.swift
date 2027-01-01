@@ -30,6 +30,7 @@ struct LocalBookshelfSection: View {
     let detailZoomNamespace: Namespace.ID
     let pinnedBookIDs: [String]
     let onTogglePin: (String) -> Void
+    var onOpenDetailRoute: ((LocalBook) -> Void)? = nil
     @State private var recognizingBook: LocalBook?
     @State private var detailBook: LocalBook?
     @State private var deletingBook: LocalBook?
@@ -38,9 +39,17 @@ struct LocalBookshelfSection: View {
         onOpenLocalBook(book)
     }
 
+    private func openDetail(_ book: LocalBook) {
+        if RootNavigationMechanism.usesPathDrivenStack, let onOpenDetailRoute {
+            onOpenDetailRoute(book)
+        } else {
+            detailBook = book
+        }
+    }
+
     private func handleBookTap(_ book: LocalBook) {
         if tapCoverOpensDetail {
-            detailBook = book
+            openDetail(book)
         } else {
             open(book)
         }
@@ -65,7 +74,7 @@ struct LocalBookshelfSection: View {
         .sheet(item: $recognizingBook) { book in
             LocalTXTChapterEditor(book: book, library: library)
         }
-        .compatibleNavigationDestination(item: $detailBook) { book in
+        .compatibleNestedNavigationDestination(item: $detailBook) { book in
             LocalBookDetailRoute(
                 book: book,
                 library: library,
@@ -120,10 +129,10 @@ struct LocalBookshelfSection: View {
                 rowHeight: presentation.rowHeight,
                 isPinned: pinnedBookIDs.contains(swipeID),
                 onPin: { onTogglePin(swipeID) },
-                onDetail: { detailBook = book },
+                onDetail: { openDetail(book) },
                 onDelete: { deletingBook = book },
                 onTap: { open(book) },
-                onTapCover: tapCoverOpensDetail ? { detailBook = book } : nil
+                onTapCover: tapCoverOpensDetail ? { openDetail(book) } : nil
             ) { coverAction in
                 localListRow(book, presentation: presentation, coverAction: coverAction)
                     .contextMenu { localBookshelfContextMenu(book) }
@@ -210,7 +219,7 @@ struct LocalBookshelfSection: View {
         Button { onTogglePin(key) } label: {
             Label(isPinned ? "取消置顶" : "置顶", systemImage: isPinned ? "pin.slash" : "pin")
         }
-        Button { detailBook = book } label: { Label("书籍详情", systemImage: "info.circle") }
+        Button { openDetail(book) } label: { Label("书籍详情", systemImage: "info.circle") }
         BookshelfMoveGroupMenu(
             bookID: key,
             currentGroupID: book.groupID,

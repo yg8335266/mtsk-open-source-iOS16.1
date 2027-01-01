@@ -326,6 +326,9 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     /// 沉浸式标题栏：放在滚动内容最上方，随内容一起滚走（悬浮导航栏开启时由根视图传入）。
     var scrollHeader: AnyView? = nil
     var onActivePresentationChange: ((Bool) -> Void)? = nil
+    var onOpenReaderRoute: ((BookshelfItemViewData) -> Void)? = nil
+    var onOpenDetailRoute: ((BookshelfItemViewData) -> Void)? = nil
+    var onOpenLocalDetailRoute: ((LocalBook) -> Void)? = nil
     @State private var pendingRoute: BookshelfSecondaryRoute?
     /// 阅读器里点「换源」：带换源页的详情页挂在阅读器的导航目标里面，叠在阅读器上（书架 → 阅读器 → 详情 → 换源）。
     /// 以前是设 pendingRoute，它和 readingItem 是并列在书架上的两个 isPresented 目标，同时为真时
@@ -469,7 +472,8 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                             swipeSession: swipeSession,
                             detailZoomNamespace: detailZoomNamespace,
                             pinnedBookIDs: pinnedBookIDs,
-                            onTogglePin: { bookID in togglePin(bookID: bookID) }
+                            onTogglePin: { bookID in togglePin(bookID: bookID) },
+                            onOpenDetailRoute: onOpenLocalDetailRoute
                         )
                         .onAppear {
                             scheduleShelfRevealIfNeeded()
@@ -521,7 +525,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             guard !Task.isCancelled, !summary.toastMessage.isEmpty else { return }
             onToast?(summary.toastMessage)
         }
-        .compatibleNavigationDestination(item: $readingItem) { item in
+        .compatibleNestedNavigationDestination(item: $readingItem) { item in
             readerDestination(for: item)
                 .environment(\.bookCloseAction, BookCloseAction { closeReader(item) })
                 .environment(\.bookInteractiveCloseAction, BookInteractiveCloseAction(
@@ -545,7 +549,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             guard let item = viewModel.books.first(where: { $0.bookID == action.bookID }) else { return }
             switch action.kind {
             case .open: openReader(item)
-            case .detail: pendingRoute = .detail(item)
+            case .detail: openBookDetail(item)
             }
         }
         .animation(.easeOut(duration: 0.2), value: isAwaitingFirstLoad)
@@ -560,7 +564,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             BookOpenAnimator.shared.forgetCover(bookID: opened)
             transitioningBookID = nil
         }
-        .compatibleNavigationDestination(item: $pendingRoute) { route in
+        .compatibleNestedNavigationDestination(item: $pendingRoute) { route in
             detailFactory(route.item, false, nil)
                 .appZoomDestination(id: BookshelfShelfEntry.online(route.item).id, in: detailZoomNamespace)
         }
@@ -1170,7 +1174,13 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     }
 
     private func openBookDetail(_ item: BookshelfItemViewData) {
-        whenEnriched(item, .detail) { pendingRoute = .detail(item) }
+        whenEnriched(item, .detail) {
+            if RootNavigationMechanism.usesPathDrivenStack, let onOpenDetailRoute {
+                onOpenDetailRoute(item)
+            } else {
+                pendingRoute = .detail(item)
+            }
+        }
     }
 
     private func openReader(_ item: BookshelfItemViewData) {
@@ -1200,6 +1210,10 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     private func presentReader(_ item: BookshelfItemViewData) {
         guard readingItem == nil, !BookOpenAnimator.shared.isAnimating else { return }
         if opensOutsideNavigation?(item) == true { return }
+        if RootNavigationMechanism.usesPathDrivenStack, let onOpenReaderRoute {
+            onOpenReaderRoute(item)
+            return
+        }
         guard BookOpenAnimator.shared.canAnimate else {
             readingItem = item
             return
@@ -1237,7 +1251,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     @ViewBuilder
     private func readerDestination(for item: BookshelfItemViewData) -> some View {
         readerFactory(item, { readerSourceSwitchItem = item })
-            .compatibleNavigationDestination(item: $readerSourceSwitchItem) { switching in
+            .compatibleNestedNavigationDestination(item: $readerSourceSwitchItem) { switching in
                 detailFactory(switching, true, { prepared in finishReaderSourceSwitch(prepared) })
             }
     }
@@ -1263,7 +1277,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         }
         if item.asSearchBookItem() != nil {
             Button {
-                whenEnriched(item, .detail) { pendingRoute = .detail(item) }
+                openBookDetail(item)
             } label: {
                 Label("书籍详情", systemImage: "info.circle")
             }

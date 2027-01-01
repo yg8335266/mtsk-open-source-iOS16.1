@@ -799,7 +799,7 @@ struct RootView: View {
                 // 根栈内二级页面（仅 iOS 16.x path 驱动时经此处渲染，其余系统仍由页面内目的地推送）。
                 // 单独隔离成方法：RootView.body 已经很大，集中写在这里会让类型推断变慢。
                 case .discoverCollectionList, .readerSourceSwitch, .historyTrialReader, .historyDetail, .readingStats,
-                     .meDestination, .meExtra:
+                     .meDestination, .meExtra, .localBookDetail:
                     nestedRouteDestination(route)
                 }
             }
@@ -1518,7 +1518,20 @@ struct RootView: View {
             opensOutsideNavigation: { presentAudioBookIfNeeded($0) },
             onDelete: { pendingBookshelfDeletion = $0 },
             scrollHeader: scrollHeader,
-            onActivePresentationChange: { hasActiveBookshelfPresentation = $0 }
+            onActivePresentationChange: { hasActiveBookshelfPresentation = $0 },
+            onOpenReaderRoute: { item in
+                presentReaderRoute(bookID: item.bookID, sourceID: item.sourceID)
+            },
+            onOpenDetailRoute: { item in
+                guard let detailURL = item.asSearchBookItem(sourceName: sourceDisplayName(for: item.sourceID))?.detailUrl else {
+                    appState.showToast(String(localized: "这本书缺少详情地址，暂时无法打开详情或换源。"))
+                    return
+                }
+                navigationCoordinator.present(.bookDetail(sourceID: item.sourceID, detailURL: detailURL, bookID: item.bookID))
+            },
+            onOpenLocalDetailRoute: { book in
+                navigationCoordinator.present(.localBookDetail(bookID: book.id))
+            }
         )
         .alert(
             "从书架删除《\(pendingBookshelfDeletion?.title ?? "")》？",
@@ -3825,6 +3838,14 @@ struct RootView: View {
                     .appContainerEnvironment(container)
             }
             .id(route)
+        case .localBookDetail(let bookID):
+            if let book = localBookLibrary.books.first(where: { $0.id == bookID }) {
+                LocalBookDetailRoute(
+                    book: book,
+                    library: localBookLibrary,
+                    authorSearchFactory: { author in AnyView(makeAuthorSearchView(author: author)) }
+                )
+            }
         default:
             EmptyView()
         }
