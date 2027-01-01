@@ -112,9 +112,9 @@ struct DownloadManagementView: View {
         }
         .environment(\.editMode, $editMode)
         .downloadManagementListStyle()
-        .compatibleNavigationDestination(item: $presentedBook) { book in
+        .modifier(DownloadBookFallbackDestination(enabled: pushBook == nil, item: $presentedBook) { book in
             DownloadManagementBookView(service: service, book: book)
-        }
+        })
         .navigationTitle("下载管理")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -779,4 +779,18 @@ private func downloadManagementDeletionNotice(_ result: DownloadManagementDeleti
         return String(localized: "已释放 \(size)，跳过 \(skipped) 项，\(result.failed) 项失败")
     }
     return String(localized: "已释放 \(size)")
+}
+
+private struct DownloadBookFallbackDestination<Item, Destination: View>: ViewModifier {
+    let enabled: Bool
+    @Binding var item: Item?
+    @ViewBuilder let destination: (Item) -> Destination
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.compatibleNavigationDestination(item: $item, destination: destination)
+        } else {
+            content
+        }
+    }
 }

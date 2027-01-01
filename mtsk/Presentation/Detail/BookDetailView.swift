@@ -455,7 +455,7 @@ struct BookDetailView: View {
                 activeReader = .comic(nextReader)
             }
         }
-        .compatibleNavigationDestination(item: $mediaCatalogPresentation) { source in
+        .compatibleNestedNavigationDestination(item: $mediaCatalogPresentation) { source in
             mediaCatalog { chapter in
                 beginReading(at: chapter) { mediaCatalogReader = $0 }
             }
@@ -471,15 +471,24 @@ struct BookDetailView: View {
         .compatibleReaderDestination(item: $activeReader, usesFullScreenCover: readerUsesFullScreenCover) { presentation in
             fullScreenReaderIfNeeded(readerDestination(presentation) { activeReader = nil })
         }
-        .compatibleNavigationDestination(item: $sourceSwitchPresentation) { _ in
-            sourceSwitchPage
-        }
-        .compatibleNavigationDestination(item: $activeAuthorSearch) { presentation in
+        .modifier(BookDetailSheetOrPush(item: $sourceSwitchPresentation) { _ in
+            makeSourceSwitchPage(closeStyle: RootNavigationMechanism.usesPathDrivenStack ? .close : .back)
+        })
+        .modifier(BookDetailSheetOrPush(item: $activeAuthorSearch) { presentation in
             if let authorSearchFactory {
                 authorSearchFactory(presentation.author)
                     .id(presentation.id)
+                    .toolbar {
+                        if RootNavigationMechanism.usesPathDrivenStack {
+                            ToolbarItem(placement: .navigationBarLeading) {
+                                Button(String(localized: "关闭")) {
+                                    activeAuthorSearch = nil
+                                }
+                            }
+                        }
+                    }
             }
-        }
+        })
         .onDisappear { cancelInlineEditing() }
         .pageLifecycleLog("BookDetailView") {
             "bookID=\(viewModel.bookID) loading=\(viewModel.isLoading) hasDetail=\(viewModel.detail != nil)"
@@ -1832,6 +1841,10 @@ struct BookDetailView: View {
 
     /// 详情页自己的「切换书源」和本页打开的漫画阅读器里的「换源」共用同一个换源页。
     private var sourceSwitchPage: some View {
+        makeSourceSwitchPage(closeStyle: .back)
+    }
+
+    private func makeSourceSwitchPage(closeStyle: SourceSwitchPage.CloseStyle) -> some View {
         SourceSwitchPage(
             sources: viewModel.availableSources,
             unmatchedSources: viewModel.unmatchedAlternativeSources,
@@ -1906,7 +1919,8 @@ struct BookDetailView: View {
                         await viewModel.retryUnmatchedAlternativeSource(sourceID: item.sourceID)
                     }
                 }
-            }
+            },
+            closeStyle: closeStyle
         )
         .task {
             await viewModel.loadSourceSwitchPage()
@@ -2317,6 +2331,30 @@ private struct BookCoverPhotoPicker: UIViewControllerRepresentable {
                 }
                 Task { @MainActor in self.onSelection(result) }
             }
+        }
+    }
+}
+
+/// iOS 16.x 根栈是 `NavigationStack(path:)`，详情页内再挂遗留隐藏的
+/// `NavigationLink(isActive:)` 会在进入详情加载目录后触发 AttributeGraph 死循环
+///（watchdog `0x8BADF00D` / 闪退）。该区间上换源与作者搜索改用独立模态栈呈现；
+/// 其余系统维持原导航推入。
+private struct BookDetailSheetOrPush<Item: Identifiable, Destination: View>: ViewModifier {
+    @EnvironmentObject private var container: DependencyContainer
+    @Binding var item: Item?
+    @ViewBuilder let destination: (Item) -> Destination
+
+    func body(content: Content) -> some View {
+        if RootNavigationMechanism.usesPathDrivenStack {
+            content.sheet(item: $item) { value in
+                CompatibleNavigationRoot {
+                    destination(value)
+                }
+                .appContainerEnvironment(container)
+                .environmentObject(container.sourceAuthCoordinator)
+            }
+        } else {
+            content.compatibleNavigationDestination(item: $item, destination: destination)
         }
     }
 }
