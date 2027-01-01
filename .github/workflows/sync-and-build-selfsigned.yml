@@ -1,0 +1,227 @@
+name: Sync Upstream & Build SelfSigned IPA
+
+run-name: >-
+  ${{ github.event_name == 'schedule' && '定时同步与构建' || '手动构建' }} · my-ios16-fix
+
+on:
+  schedule:
+    # 每天北京时间 10:00（UTC 02:00）
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      sync_first:
+        description: '构建前先同步原仓库 main 并合并到 my-ios16-fix'
+        type: boolean
+        default: false
+      force_build:
+        description: '即使没有新提交也强制构建 IPA'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-and-build-selfsigned
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      build_sha: ${{ steps.check.outputs.build_sha }}
+    steps:
+      - name: Checkout my-ios16-fix
+        uses: actions/checkout@v4
+        with:
+          ref: my-ios16-fix
+          fetch-depth: 0
+
+      - name: Sync main and merge into my-ios16-fix
+        id: check
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SYNC_FIRST: ${{ inputs.sync_first }}
+          FORCE_BUILD: ${{ inputs.force_build }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$SYNC_FIRST" != "true" ]]; then
+            echo "Skipping upstream sync (manual build only)."
+            echo "should_build=${FORCE_BUILD}" >> "$GITHUB_OUTPUT"
+            echo "build_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch https://github.com/cloudmantou/mtsk-open-source.git main
+          UPSTREAM_SHA="$(git rev-parse FETCH_HEAD)"
+          echo "Upstream main: $UPSTREAM_SHA"
+          echo "Current my-ios16-fix: $HEAD_SHA"
+
+          # 保持 Fork 的 main 分支与原仓库完全同步（仅 fast-forward）
+          if ! git push origin "${UPSTREAM_SHA}:refs/heads/main"; then
+            echo "::warning::未能自动推送 main（可能是上游改动了 .github/workflows 文件，GITHUB_TOKEN 缺少 workflow 权限）。请手动在 GitHub 点击 Sync fork。"
+          fi
+
+          # 如果 my-ios16-fix 已经包含最新 upstream/main，则无需合并/构建
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" HEAD; then
+            echo "my-ios16-fix is already up to date with upstream main."
+            if [[ "$EVENT_NAME" == "workflow_dispatch" && "$FORCE_BUILD" == "true" ]]; then
+              echo "should_build=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+            fi
+            echo "build_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 将上游 main 合并到 my-ios16-fix，自动保留本分支上的 iOS 16.1 修改
+          if ! git merge --no-edit "$UPSTREAM_SHA"; then
+            git merge --abort || true
+            echo "::error::合并 upstream/main 到 my-ios16-fix 时发生冲突，已自动中止以保护现有分支。请手动处理冲突。"
+            exit 1
+          fi
+
+          NEW_SHA="$(git rev-parse HEAD)"
+          if ! git push origin "HEAD:refs/heads/my-ios16-fix"; then
+            echo "::error::合并成功但推送 my-ios16-fix 失败（可能是上游改动了 .github/workflows 文件，默认 GITHUB_TOKEN 缺少 workflow 权限）。"
+            exit 1
+          fi
+
+          echo "Merged upstream $UPSTREAM_SHA into my-ios16-fix ($NEW_SHA)."
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+          echo "build_sha=${NEW_SHA}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.should_build == 'true'
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Checkout my-ios16-fix
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.build_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Select Xcode and show build info
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          git log --oneline -5
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData/mtsk-*/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('mtsk.xcodeproj/project.pbxproj', 'mtsk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Resolve package name
+        id: identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          stamp="$(TZ=Asia/Shanghai date +%Y%m%d%H%M)"
+          short_sha="$(git rev-parse --short HEAD)"
+          stem="mtsk-SelfSigned-ios16-${stamp}-${short_sha}"
+          echo "stem=${stem}" >> "$GITHUB_OUTPUT"
+          echo "Package: ${stem}.ipa"
+
+      - name: Resolve Swift packages
+        shell: bash
+        run: |
+          mkdir -p build/diagnostics
+          xcodebuild -resolvePackageDependencies \
+            -project mtsk.xcodeproj \
+            -scheme mtsk-SelfSigned 2>&1 | tee build/diagnostics/packages.log
+
+      - name: Archive unsigned SelfSigned app
+        shell: bash
+        run: |
+          set -o pipefail
+          if xcodebuild archive \
+            -project mtsk.xcodeproj \
+            -scheme mtsk-SelfSigned \
+            -configuration SelfSigned \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/mtsk-SelfSigned.xcarchive \
+            -resultBundlePath build/diagnostics/archive.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee build/diagnostics/archive.log; then
+            exit 0
+          else
+            status=$?
+          fi
+
+          printf '::group::Archive failure diagnostics\n'
+          grep -inE 'error:|fatal error|undefined symbols|command .* failed|build commands failed|archive failed' \
+            build/diagnostics/archive.log | cut -c1-500 | tail -n 80 || true
+          printf '::endgroup::\n'
+          exit "$status"
+
+      - name: Package IPA
+        working-directory: build
+        env:
+          IPA_NAME: ${{ steps.identity.outputs.stem }}.ipa
+        run: |
+          set -euo pipefail
+          rm -rf Payload "$IPA_NAME"
+          mkdir -p Payload
+          ditto mtsk-SelfSigned.xcarchive/Products/Applications/mtsk.app Payload/mtsk.app
+          rm -rf Payload/mtsk.app/_CodeSignature
+          zip -qry "$IPA_NAME" Payload
+          unzip -tq "$IPA_NAME"
+          ls -lh "$IPA_NAME"
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.identity.outputs.stem }}
+          path: build/${{ steps.identity.outputs.stem }}.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Publish rolling Release (latest-selfsigned)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA_PATH: build/${{ steps.identity.outputs.stem }}.ipa
+          COMMIT_SHA: ${{ needs.sync.outputs.build_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="latest-selfsigned"
+          TITLE="最新自签完整版 (iOS 16.1 适配)"
+          NOTES="自动构建自 \`my-ios16-fix\` 分支（提交 \`${COMMIT_SHA}\`），已包含 iOS 16.1 书架导航修复与 \`SELF_SIGNED_FULL_ACCESS\` (Pro)。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            OLD_ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            if [[ -n "$OLD_ASSETS" ]]; then
+              while IFS= read -r asset; do
+                gh release delete-asset "$TAG" "$asset" --yes || true
+              done <<< "$OLD_ASSETS"
+            fi
+            gh release upload "$TAG" "$IPA_PATH" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --target my-ios16-fix --prerelease
+          else
+            gh release create "$TAG" "$IPA_PATH" --title "$TITLE" --notes "$NOTES" --target my-ios16-fix --prerelease
+          fi
+
+      - name: Upload build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-diagnostics
+          path: build/diagnostics/
+          retention-days: 14
