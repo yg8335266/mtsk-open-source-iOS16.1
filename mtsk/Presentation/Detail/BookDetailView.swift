@@ -111,6 +111,7 @@ struct BookDetailView: View {
     private let allowsRootFullScreenBack: Bool
     private let presentsReadersFullScreen: Bool
     private let pushDownloadBook: ((DownloadManagementBook) -> Void)?
+    private let pushChapterList: ((String, String, String?) -> Void)?
     /// 本地书没有在线阅读器模型：点开始阅读或目录章节时交给书架层打开本地阅读器。
     private let onOpenLocalReader: ((LocalBook, ChapterItem?) -> Void)?
     /// 从已打开的阅读器里弹出详情页时：点「继续阅读」或章节直接回到原阅读器，避免叠开第二个阅读器。
@@ -169,6 +170,7 @@ struct BookDetailView: View {
         allowsRootFullScreenBack: Bool = false,
         presentsReadersFullScreen: Bool = false,
         pushDownloadBook: ((DownloadManagementBook) -> Void)? = nil,
+        pushChapterList: ((String, String, String?) -> Void)? = nil,
         onOpenLocalReader: ((LocalBook, ChapterItem?) -> Void)? = nil,
         onResumeReading: ((ChapterItem?) -> Void)? = nil
     ) {
@@ -179,6 +181,7 @@ struct BookDetailView: View {
         self.allowsRootFullScreenBack = allowsRootFullScreenBack
         self.presentsReadersFullScreen = presentsReadersFullScreen
         self.pushDownloadBook = pushDownloadBook
+        self.pushChapterList = pushChapterList
         self.onOpenLocalReader = onOpenLocalReader
         self.onResumeReading = onResumeReading
     }
@@ -1192,18 +1195,30 @@ struct BookDetailView: View {
         .accessibilityHidden(true)
     }
 
+    @ViewBuilder
     private func catalogLink<Label: View>(
         _ list: ChapterListViewModel, cornerRadius: CGFloat, @ViewBuilder label: @escaping () -> Label
     ) -> some View {
-        AppZoomLink(cornerRadius: cornerRadius) {
-            ChapterListView(
-                viewModel: list,
-                presentsReadersFullScreen: presentsReadersFullScreen,
-                onOpenLocalChapter: viewModel.localBook.map { book in
-                    { chapter in onOpenLocalReader?(book, chapter) }
-                }
-            )
-        } label: { label() }
+        if let pushChapterList, viewModel.localBook == nil {
+            Button {
+                cancelInlineEditing()
+                let detailURL = list.detail.chapterListUrl ?? list.detail.url ?? ReadingDataHealth.detailURL(from: list.bookID) ?? ""
+                pushChapterList(list.detail.sourceID, detailURL, list.bookID)
+            } label: {
+                label()
+            }
+            .buttonStyle(.plain)
+        } else {
+            AppZoomLink(cornerRadius: cornerRadius) {
+                ChapterListView(
+                    viewModel: list,
+                    presentsReadersFullScreen: presentsReadersFullScreen,
+                    onOpenLocalChapter: viewModel.localBook.map { book in
+                        { chapter in onOpenLocalReader?(book, chapter) }
+                    }
+                )
+            } label: { label() }
+        }
     }
 
     /// 媒体目录在旧系统用 sheet，支持缩放时由详情页持有导航，选章后可返回目录。

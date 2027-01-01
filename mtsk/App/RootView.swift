@@ -3302,6 +3302,13 @@ struct RootView: View {
         return { navigationCoordinator.push(.downloadManagement(book: $0)) }
     }
 
+    private var pathDrivenChapterListPush: ((String, String, String?) -> Void)? {
+        guard RootNavigationMechanism.usesPathDrivenStack else { return nil }
+        return { sourceID, detailURL, bookID in
+            navigationCoordinator.push(.chapterList(sourceID: sourceID, detailURL: detailURL, bookID: bookID))
+        }
+    }
+
     private func makeBookDetailView(
         _ item: SearchBookItem,
         preferredBookID: String? = nil,
@@ -3335,7 +3342,8 @@ struct RootView: View {
             },
             allowsRootFullScreenBack: allowsRootFullScreenBack,
             presentsReadersFullScreen: presentsReadersFullScreen,
-            pushDownloadBook: presentsReadersFullScreen ? nil : pathDrivenDownloadBookPush
+            pushDownloadBook: presentsReadersFullScreen ? nil : pathDrivenDownloadBookPush,
+            pushChapterList: presentsReadersFullScreen ? nil : pathDrivenChapterListPush
         )
     }
 
