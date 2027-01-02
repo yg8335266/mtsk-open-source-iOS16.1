@@ -72,15 +72,6 @@ struct CloudBackupPage: View {
                 credentialState: $webDAVCredentialState,
                 isActive: $isChildPageActive
             )
-            .toolbar {
-                if RootNavigationMechanism.usesPathDrivenStack {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(String(localized: "关闭")) {
-                            webDAVRouteID = nil
-                        }
-                    }
-                }
-            }
         })
         .premiumPaywallSheet(feature: $paywallFeature) { unlocked in
             if unlocked == .webDAVAutoSync {
@@ -444,6 +435,13 @@ private struct WebDAVSheetOrPush<Destination: View>: ViewModifier {
             )) {
                 CompatibleNavigationRoot {
                     destination()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(String(localized: "关闭")) {
+                                    item = nil
+                                }
+                            }
+                        }
                 }
                 .appContainerEnvironment(container)
                 .environmentObject(container.sourceAuthCoordinator)

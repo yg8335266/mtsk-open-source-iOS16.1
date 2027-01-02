@@ -474,19 +474,10 @@ struct BookDetailView: View {
         .modifier(BookDetailSheetOrPush(item: $sourceSwitchPresentation) { _ in
             makeSourceSwitchPage(closeStyle: RootNavigationMechanism.usesPathDrivenStack ? .close : .back)
         })
-        .modifier(BookDetailSheetOrPush(item: $activeAuthorSearch) { presentation in
+        .modifier(BookDetailSheetOrPush(item: $activeAuthorSearch, addsCloseButton: true) { presentation in
             if let authorSearchFactory {
                 authorSearchFactory(presentation.author)
                     .id(presentation.id)
-                    .toolbar {
-                        if RootNavigationMechanism.usesPathDrivenStack {
-                            ToolbarItem(placement: .navigationBarLeading) {
-                                Button(String(localized: "关闭")) {
-                                    activeAuthorSearch = nil
-                                }
-                            }
-                        }
-                    }
             }
         })
         .onDisappear { cancelInlineEditing() }
@@ -2342,13 +2333,25 @@ private struct BookCoverPhotoPicker: UIViewControllerRepresentable {
 private struct BookDetailSheetOrPush<Item: Identifiable, Destination: View>: ViewModifier {
     @EnvironmentObject private var container: DependencyContainer
     @Binding var item: Item?
+    var addsCloseButton: Bool = false
     @ViewBuilder let destination: (Item) -> Destination
 
     func body(content: Content) -> some View {
         if RootNavigationMechanism.usesPathDrivenStack {
             content.sheet(item: $item) { value in
                 CompatibleNavigationRoot {
-                    destination(value)
+                    if addsCloseButton {
+                        destination(value)
+                            .toolbar {
+                                ToolbarItem(placement: .navigationBarLeading) {
+                                    Button(String(localized: "关闭")) {
+                                        item = nil
+                                    }
+                                }
+                            }
+                    } else {
+                        destination(value)
+                    }
                 }
                 .appContainerEnvironment(container)
                 .environmentObject(container.sourceAuthCoordinator)
