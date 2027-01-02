@@ -3488,33 +3488,38 @@ struct RootView: View {
         sourceID: String,
         detailURL: String,
         bookID: String?
-    ) -> ChapterListView {
-        let name = sourceDisplayName(for: sourceID)
+    ) -> some View {
         let resolvedBookID = bookID ?? "\(sourceID)::\(detailURL)"
-        let isBookshelf = bookshelfViewModel.books.contains(where: { $0.bookID == resolvedBookID })
-        let detail = BookDetailModel(
-            sourceID: sourceID,
-            sourceName: name,
-            title: String(localized: "目录"),
-            chapterListUrl: detailURL,
-            url: detailURL
-        )
-        let vm = ChapterListViewModel(
-            detail: detail,
-            bookID: resolvedBookID,
-            isPersistedBookshelfEntry: isBookshelf,
-            fetchChapterListUseCase: container.fetchChapterListUseCase,
-            searchBooksUseCase: container.searchBooksUseCase,
-            fetchBookDetailUseCase: container.fetchBookDetailUseCase,
-            fetchChapterContentUseCase: container.fetchChapterContentUseCase,
-            saveReadingProgressUseCase: container.saveReadingProgressUseCase,
-            progressRepository: container.progressRepository,
-            bookExtraRepository: container.bookExtraRepository,
-            switchBookSourceUseCase: container.switchBookSourceUseCase,
-            appLogger: container.logger,
-            commitPreparedSourceSwitchUseCase: container.commitPreparedSourceSwitchUseCase
-        )
-        return ChapterListView(viewModel: vm)
+        return StableViewModelHost(make: {
+            let name = sourceDisplayName(for: sourceID)
+            let shelfItem = bookshelfViewModel.books.first(where: { $0.bookID == resolvedBookID })
+            let isBookshelf = shelfItem != nil
+            let detail = BookDetailModel(
+                sourceID: sourceID,
+                sourceName: name,
+                title: shelfItem?.title ?? String(localized: "目录"),
+                chapterListUrl: detailURL,
+                url: detailURL
+            )
+            return ChapterListViewModel(
+                detail: detail,
+                bookID: resolvedBookID,
+                isPersistedBookshelfEntry: isBookshelf,
+                fetchChapterListUseCase: container.fetchChapterListUseCase,
+                searchBooksUseCase: container.searchBooksUseCase,
+                fetchBookDetailUseCase: container.fetchBookDetailUseCase,
+                fetchChapterContentUseCase: container.fetchChapterContentUseCase,
+                saveReadingProgressUseCase: container.saveReadingProgressUseCase,
+                progressRepository: container.progressRepository,
+                bookExtraRepository: container.bookExtraRepository,
+                switchBookSourceUseCase: container.switchBookSourceUseCase,
+                appLogger: container.logger,
+                commitPreparedSourceSwitchUseCase: container.commitPreparedSourceSwitchUseCase
+            )
+        }) { vm in
+            ChapterListView(viewModel: vm)
+        }
+        .id(resolvedBookID)
     }
 
     @ViewBuilder
